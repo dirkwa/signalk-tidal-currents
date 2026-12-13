@@ -400,7 +400,7 @@ data and priorities. The form exists for advanced/headless setups.
 | Max Station Distance | `15 km` | Don't publish from a station when none is nearby (GRIB coverage is not distance-limited) |
 | Tide/Current Catalog URL | signalk-router-data index | Catalog the webapp downloads datasets from; cached locally for offline use |
 | Catalog Refresh Interval | `24 h` | How often to re-fetch the catalog (a failed refresh keeps the cached copy) |
-| Write S-100 (S-111) exchange set | `false` | Write the GRIB2 current forecasts as an S-111 exchange set, see [S-100 output](#s-100-output) |
+| Write S-100 exchange set (S-111, S-104) | `false` | Write the GRIB2 forecasts as an S-100 exchange set, see [S-100 output](#s-100-output) |
 | S-100 Folder | `<chart folder>/tidal-currents` | Where the exchange set goes; must be empty or hold only this plugin's output |
 | S-100 Area Radius | `100 NM` | Only the forecast within this distance of the vessel is written; `0` writes each GRIB grid whole |
 | S-100 Forecast Hours | `72` | Forecast hours ahead to write |
@@ -415,14 +415,20 @@ Manager's *Manage → Data priority* panel.
 
 ## S-100 output
 
-With **Write S-100 (S-111) exchange set** on, the plugin writes its GRIB2
-current forecasts as an IHO S-111 2.0 exchange set: one HDF5 dataset per
-GRIB grid (`111TCSK_<n>_<hash>.h5`, cut to the area around the vessel and
-to the forecast times from now on) and a `CATALOG.XML`, every dataset
-marked not for navigation. A chart provider that serves S-100 exchange sets
-(signalk-charts-provider-simple) lists the folder as an S-111 chart, and a
-chart plotter that draws S-111 (Freeboard-SK) shows the currents with the
-IHO portrayal, time step by time step.
+With **Write S-100 exchange set** on, the plugin writes its GRIB2
+forecasts as an IHO S-100 exchange set: currents as S-111 2.0, water levels
+as S-104 2.0, one HDF5 dataset per GRIB grid (`111TCSK_<n>_<hash>.h5`,
+`104TCSK_<n>_<hash>.h5`, cut to the area around the vessel and to the
+forecast times from now on) and a `CATALOG.XML`, every dataset marked not
+for navigation. A chart provider that serves S-100 exchange sets
+(signalk-charts-provider-simple) lists the folder as S-111 and S-104 charts,
+and a chart plotter that draws them (Freeboard-SK) shows the currents and
+water levels with the IHO portrayal, time step by time step.
+
+Water levels are GRIB2 fields of discipline 10, category 3, parameter 1
+(deviation of sea level from mean, in metres), as ocean models deliver their
+sea surface height. S-104 states mean sea level as their datum, so they are
+not chart datum (LAT) heights. They are used for nothing else in the plugin.
 
 The set is rewritten when the GRIB data changes, a forecast time passes or
 the vessel has moved a quarter of the radius. The default folder is a
@@ -436,7 +442,8 @@ For the S-100 output alone, turn off **Publish environment.current** as
 well. The writer is
 [@dirkwa/s-100](https://www.npmjs.com/package/@dirkwa/s-100), loaded only
 while the output is on; it needs Node.js 22.18 or newer. Station sources
-(harmonic, UTCEF) and water levels (S-104) are not written yet.
+(harmonic, UTCEF) are not written: S-104 2.0 holds gridded water levels
+only.
 
 ## Roadmap
 

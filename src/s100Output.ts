@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * S-100 output: the loaded GRIB2 current forecasts written as an IHO S-100
- * exchange set (one S-111 surface current dataset per grid, plus its
- * CATALOG.XML) into a folder of the user's choice — typically inside the
+ * S-100 output: the loaded GRIB2 forecasts written as an IHO S-100 exchange
+ * set (one S-111 surface current dataset per current grid, one S-104 water
+ * level dataset per water level grid, plus its CATALOG.XML) into a folder of the user's choice — typically inside the
  * chart folder of a chart provider that serves S-100 exchange sets
  * (signalk-charts-provider-simple), so a chart plotter draws them like any
- * other S-111 data.
+ * other S-111 and S-104 data. Water levels are the GRIB's deviation of sea
+ * level from mean, so S-104 states mean sea level as their datum.
  *
  * Each dataset is cut to a box around the vessel (or the whole grid) and to
  * the forecast times from the current one on. The set is rewritten when the
@@ -24,7 +25,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import type { Grib2Grid } from './grib2.js';
-import type { GribCurrentsData, GridSeries, TimeSlot } from './gribcurrents.js';
+import type { GribCurrentsData, TimeSlot, WaterLevelSlot } from './gribcurrents.js';
 import { KNOTS_TO_MS } from './predict.js';
 
 const RAD2DEG = 180 / Math.PI;
@@ -33,8 +34,12 @@ const NM_PER_DEG_LAT = 60;
 /** Marks a folder as this plugin's own: only such a folder (or a new, empty one) is ever written to or cleaned. */
 export const S100_MARKER = '.signalk-tidal-currents-s100';
 const CATALOG = 'CATALOG.XML';
-const DATASET_PREFIX = '111TCSK';
-const OWN_DATASET_RE = /^111TCSK[A-Z0-9_-]*\.h5$/;
+const PRODUCER = 'TCSK';
+const OWN_DATASET_RE = /^(104|111)TCSK[A-Z0-9_-]*\.h5$/;
+/** S-100 vertical datum code of mean sea level, what GRIB water levels deviate from. */
+const MEAN_SEA_LEVEL = 3;
+
+export type Product = 'S-104' | 'S-111';
 
 /** Values (nodes × times) one dataset may hold: two float32 arrays of this size are built at once, so this keeps a write to ~80 MB on a Raspberry Pi. */
 export const MAX_DATASET_VALUES = 10_000_000;
@@ -75,15 +80,16 @@ export interface Box {
   north: number;
 }
 
-/** One S-111 dataset to write: a window of one grid series and the slots in time. */
-export interface DatasetPlan {
-  series: GridSeries;
+interface Window {
+  grid: Grib2Grid;
   iMin: number;
   jMin: number;
   columns: number;
   rows: number;
-  slots: TimeSlot[];
 }
+
+/** One dataset to write: a window of one grid and its slots in time. */
+export type DatasetPlan = Window & ({ product: 'S-111'; slots: TimeSlot[] } | { product: 'S-104'; slots: WaterLevelSlot[] });
 
 const normLon = (lon: number): number => ((((lon + 180) % 360) + 360) % 360) - 180;
 
@@ -129,7 +135,7 @@ export function gridWindow(grid: Grib2Grid, box: Box | null): { iMin: number; jM
 }
 
 /** The slots from the one in force at `now` through `now + hoursAhead`. */
-export function slotsAhead(slots: readonly TimeSlot[], now: number, hoursAhead: number): TimeSlot[] {
+export function slotsAhead<S extends { time: number }>(slots: readonly S[], now: number, hoursAhead: number): S[] {
   const end = now + hoursAhead * 3600_000;
   let first = 0;
   for (let k = 0; k < slots.length; k++) if (slots[k].time <= now) first = k;
@@ -139,44 +145,62 @@ export function slotsAhead(slots: readonly TimeSlot[], now: number, hoursAhead: 
 /** The datasets the set should hold now: one per grid that meets the box and has times ahead. */
 export function planDatasets(data: GribCurrentsData, box: Box | null, now: number, hoursAhead: number): DatasetPlan[] {
   const plans: DatasetPlan[] = [];
+  const ahead = <S extends { time: number }>(grid: Grib2Grid, all: readonly S[]): (Window & { slots: S[] }) | null => {
+    const window = gridWindow(grid, box);
+    if (!window) return null;
+    const slots = slotsAhead(all, now, hoursAhead);
+    if (slots.length === 0 || slots[slots.length - 1].time < now) return null;
+    return { grid, ...window, slots };
+  };
   for (const series of data.series) {
-    const window = gridWindow(series.grid, box);
-    if (!window) continue;
-    const slots = slotsAhead(series.slots, now, hoursAhead);
-    if (slots.length === 0 || slots[slots.length - 1].time < now) continue;
-    plans.push({ series, ...window, slots });
+    const plan = ahead(series.grid, series.slots);
+    if (plan) plans.push({ ...plan, product: 'S-111' });
+  }
+  for (const series of data.waterLevels) {
+    const plan = ahead(series.grid, series.slots);
+    if (plan) plans.push({ ...plan, product: 'S-104' });
   }
   return plans;
 }
 
+/** Window node k → index into the grid's row-major arrays (columns of a global grid wrap). */
+function nodeIndex(plan: Window, k: number): number {
+  const { ni } = plan.grid;
+  const r = Math.floor(k / plan.columns);
+  const c = k - r * plan.columns;
+  return (plan.jMin + r) * ni + ((((plan.iMin + c) % ni) + ni) % ni);
+}
+
+/** Metres above mean sea level per window node for one slot; NaN where the grid has no value. */
+export function windowHeights(plan: Window, slot: WaterLevelSlot): Float32Array {
+  const heights = new Float32Array(plan.columns * plan.rows);
+  for (let k = 0; k < heights.length; k++) heights[k] = slot.height[nodeIndex(plan, k)];
+  return heights;
+}
+
 /** Speed (knots) and direction (degrees true, toward) per window node for one slot; NaN where the grid has no value. */
-export function windowValues(plan: DatasetPlan, slot: TimeSlot): { speeds: Float32Array; directions: Float32Array } {
-  const { ni } = plan.series.grid;
+export function windowValues(plan: Window, slot: TimeSlot): { speeds: Float32Array; directions: Float32Array } {
   const n = plan.columns * plan.rows;
   const speeds = new Float32Array(n);
   const directions = new Float32Array(n);
-  for (let r = 0; r < plan.rows; r++) {
-    const row = (plan.jMin + r) * ni;
-    for (let c = 0; c < plan.columns; c++) {
-      const i = (((plan.iMin + c) % ni) + ni) % ni;
-      const u = slot.u[row + i];
-      const v = slot.v[row + i];
-      const k = r * plan.columns + c;
-      if (Number.isNaN(u) || Number.isNaN(v)) {
-        speeds[k] = NaN;
-        directions[k] = NaN;
-        continue;
-      }
-      speeds[k] = Math.hypot(u, v) / KNOTS_TO_MS;
-      directions[k] = (((Math.atan2(u, v) * RAD2DEG) % 360) + 360) % 360;
+  for (let k = 0; k < n; k++) {
+    const i = nodeIndex(plan, k);
+    const u = slot.u[i];
+    const v = slot.v[i];
+    if (Number.isNaN(u) || Number.isNaN(v)) {
+      speeds[k] = NaN;
+      directions[k] = NaN;
+      continue;
     }
+    speeds[k] = Math.hypot(u, v) / KNOTS_TO_MS;
+    directions[k] = (((Math.atan2(u, v) * RAD2DEG) % 360) + 360) % 360;
   }
   return { speeds, directions };
 }
 
 /** The window's south-west node and its extent, longitudes in [-180, 180). */
-export function planBounds(plan: DatasetPlan): Box & { originLon: number; originLat: number } {
-  const g = plan.series.grid;
+export function planBounds(plan: Window): Box & { originLon: number; originLat: number } {
+  const g = plan.grid;
   const originLon = normLon(g.lon0 + plan.iMin * g.di);
   const originLat = g.lat0 + plan.jMin * g.dj;
   return {
@@ -192,6 +216,7 @@ export function planBounds(plan: DatasetPlan): Box & { originLon: number; origin
 const xmlDecimal = (v: number): string => `<gco:Decimal>${String(Math.round(v * 1e7) / 1e7)}</gco:Decimal>`;
 
 export interface CatalogEntry {
+  product: Product;
   file: string;
   bounds: Box;
   begin: string;
@@ -220,7 +245,7 @@ export function catalogXml(entries: readonly CatalogEntry[]): string {
         <S100XC:timeInstantBegin>${e.begin}</S100XC:timeInstantBegin>
         <S100XC:timeInstantEnd>${e.end}</S100XC:timeInstantEnd>
       </S100XC:temporalExtent>
-      <S100XC:productSpecification><S100XC:productIdentifier>S-111</S100XC:productIdentifier></S100XC:productSpecification>
+      <S100XC:productSpecification><S100XC:productIdentifier>${e.product}</S100XC:productIdentifier></S100XC:productSpecification>
     </S100XC:S100_DatasetDiscoveryMetadata>
   </S100XC:datasetDiscoveryMetadata>`,
   );
@@ -260,21 +285,39 @@ export function removeS100Output(folder: string): void {
   }
 }
 
-type WriteS111 = typeof import('@dirkwa/s-100/s111').writeS111;
-type DataDynamicity = typeof import('@dirkwa/s-100/time-series-write').DataDynamicity;
+interface Writer {
+  writeS104: typeof import('@dirkwa/s-100/s104').writeS104;
+  writeS111: typeof import('@dirkwa/s-100/s111').writeS111;
+  DataDynamicity: typeof import('@dirkwa/s-100/time-series-write').DataDynamicity;
+}
 
-let writerModules: Promise<{ writeS111: WriteS111; DataDynamicity: DataDynamicity }> | null = null;
+let writerModules: Promise<Writer> | null = null;
 const loadWriter = () =>
-  (writerModules ??= Promise.all([import('@dirkwa/s-100/s111'), import('@dirkwa/s-100/time-series-write')]).then(([s111, ts]) => ({
-    writeS111: s111.writeS111,
-    DataDynamicity: ts.DataDynamicity,
-  })));
+  (writerModules ??= Promise.all([
+    import('@dirkwa/s-100/s104'),
+    import('@dirkwa/s-100/s111'),
+    import('@dirkwa/s-100/time-series-write'),
+  ]).then(([s104, s111, ts]) => ({ writeS104: s104.writeS104, writeS111: s111.writeS111, DataDynamicity: ts.DataDynamicity })));
 
-/** Writes one plan as S-111 bytes. */
+/** Writes one plan as S-111 or S-104 bytes. */
 export async function datasetBytes(plan: DatasetPlan): Promise<Uint8Array> {
-  const { writeS111, DataDynamicity } = await loadWriter();
+  const { writeS104, writeS111, DataDynamicity } = await loadWriter();
   const b = planBounds(plan);
-  const g = plan.series.grid;
+  const g = plan.grid;
+  const common = {
+    grid: {
+      origin: [b.originLon, b.originLat] as [number, number],
+      spacing: [g.di, g.dj] as [number, number],
+      columns: plan.columns,
+      rows: plan.rows,
+    },
+    times: plan.slots.map((s) => new Date(s.time).toISOString()),
+    dataDynamicity: DataDynamicity.HydrodynamicForecast,
+    issued: new Date(Math.max(...plan.slots.map((s) => s.refTime))).toISOString(),
+  };
+  if (plan.product === 'S-104') {
+    return writeS104({ ...common, verticalDatum: MEAN_SEA_LEVEL, heights: plan.slots.map((slot) => windowHeights(plan, slot)) });
+  }
   const speeds: Float32Array[] = [];
   const directions: Float32Array[] = [];
   for (const slot of plan.slots) {
@@ -282,12 +325,8 @@ export async function datasetBytes(plan: DatasetPlan): Promise<Uint8Array> {
     speeds.push(v.speeds);
     directions.push(v.directions);
   }
-  const issued = Math.max(...plan.slots.map((s) => s.refTime));
   return writeS111({
-    grid: { origin: [b.originLon, b.originLat], spacing: [g.di, g.dj], columns: plan.columns, rows: plan.rows },
-    times: plan.slots.map((s) => new Date(s.time).toISOString()),
-    dataDynamicity: DataDynamicity.HydrodynamicForecast,
-    issued: new Date(issued).toISOString(),
+    ...common,
     // GRIB current fields are the surface layer (depth 0) or a layer the
     // file names by its depth; S-111 states that as a layer average.
     depth: { kind: 'layerAverage', thickness: plan.slots[0].depth },
@@ -298,7 +337,9 @@ export async function datasetBytes(plan: DatasetPlan): Promise<Uint8Array> {
 
 /** Content key of what a plan writes; equal keys write equal files. */
 function planKey(plan: DatasetPlan): string {
-  return [plan.iMin, plan.jMin, plan.columns, plan.rows, ...plan.slots.map((s) => `${s.time}:${s.refTime}:${s.file}`)].join(',');
+  return [plan.product, plan.iMin, plan.jMin, plan.columns, plan.rows, ...plan.slots.map((s) => `${s.time}:${s.refTime}:${s.file}`)].join(
+    ',',
+  );
 }
 
 export function createS100Output(opts: S100OutputOptions): S100Output {
@@ -326,16 +367,18 @@ export function createS100Output(opts: S100OutputOptions): S100Output {
     fs.mkdirSync(opts.folder, { recursive: true });
     fs.writeFileSync(path.join(opts.folder, S100_MARKER), 'S-100 exchange set written by signalk-tidal-currents\n');
     const entries: CatalogEntry[] = [];
-    let index = 0;
+    const counts = { 'S-104': 0, 'S-111': 0 };
     for (const plan of plans) {
-      index++;
+      const index = ++counts[plan.product];
       if (plan.columns * plan.rows * plan.slots.length > MAX_DATASET_VALUES) {
-        opts.log(`S-100 output: grid ${index} too large (${plan.columns}×${plan.rows} nodes, ${plan.slots.length} times) — set a radius`);
+        opts.log(
+          `S-100 output: ${plan.product} grid ${index} too large (${plan.columns}×${plan.rows} nodes, ${plan.slots.length} times) — set a radius`,
+        );
         continue;
       }
       const bytes = await datasetBytes(plan);
       const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 10).toUpperCase();
-      const file = `${DATASET_PREFIX}_${index}_${hash}.h5`;
+      const file = `${plan.product.slice(2)}${PRODUCER}_${index}_${hash}.h5`;
       const target = path.join(opts.folder, file);
       if (!fs.existsSync(target)) {
         const tmp = path.join(opts.folder, `.${file}.tmp`);
@@ -344,6 +387,7 @@ export function createS100Output(opts: S100OutputOptions): S100Output {
       }
       const b = planBounds(plan);
       entries.push({
+        product: plan.product,
         file,
         bounds: b,
         begin: new Date(plan.slots[0].time).toISOString(),
@@ -385,7 +429,7 @@ export function createS100Output(opts: S100OutputOptions): S100Output {
         lastKey = key;
         lastData = data;
         status.datasets = count;
-        status.waiting = count === 0 ? 'no GRIB2 current forecast covers the area ahead' : null;
+        status.waiting = count === 0 ? 'no GRIB2 forecast covers the area ahead' : null;
         status.error = null;
       } catch (e) {
         status.error = e instanceof Error ? e.message : String(e);

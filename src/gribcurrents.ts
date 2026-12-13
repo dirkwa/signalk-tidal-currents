@@ -16,6 +16,10 @@
  *   param 0/1 — direction (°, direction TOWARD) / speed (m/s), converted
  *               to u/v at load time
  * When a file carries several depth levels, the shallowest is used.
+ *
+ * Water levels (discipline 10, category 3, param 1 "deviation of sea level
+ * from mean", m) are collected beside them as their own series. They do not
+ * take part in current lookups; the S-100 output writes them as S-104.
  */
 
 import * as fs from 'fs';
@@ -83,11 +87,30 @@ export interface GridSeries {
   cellMask: Uint8Array;
 }
 
+/** One water level field: metres above mean sea level per node (row-major, south→north), NaN = no value. */
+export interface WaterLevelSlot {
+  time: number; // ms epoch (valid time)
+  grid: Grib2Grid;
+  height: Float64Array;
+  file: string;
+  refTime: number;
+}
+
+/** The water level slots of ONE grid geometry, one per valid time (newest refTime, then later file name), sorted by time. */
+export interface WaterLevelSeries {
+  grid: Grib2Grid;
+  files: string[];
+  slots: WaterLevelSlot[];
+}
+
 export interface GribCurrentsData {
   dir: string;
+  /** Files with current or water level fields. */
   files: string[];
   /** One entry per distinct grid geometry, finest resolution first (ties by file name). */
   series: GridSeries[];
+  /** Water level series, finest resolution first; empty when no file has any. */
+  waterLevels: WaterLevelSeries[];
   /** Reasons for anything skipped during parsing (surfaced in the summary). */
   warnings: string[];
 }
@@ -96,6 +119,45 @@ export const GRIB_EXT_RE = /\.(grb2?|grib2?)$/i;
 
 function isCurrentField(f: Grib2Field): boolean {
   return f.discipline === 10 && f.paramCategory === 1 && f.paramNumber >= 0 && f.paramNumber <= 3;
+}
+
+/** WMO table 4.2-10-3 param 1: deviation of sea level from mean (m). */
+function isWaterLevelField(f: Grib2Field): boolean {
+  return f.discipline === 10 && f.paramCategory === 3 && f.paramNumber === 1;
+}
+
+/** Water level fields as slots, one per valid time and grid (newest refTime). */
+function buildWaterLevelSlots(fields: Grib2Field[], file: string): WaterLevelSlot[] {
+  const slots: WaterLevelSlot[] = [];
+  for (const f of fields) {
+    if (!isWaterLevelField(f)) continue;
+    const same = slots.findIndex((s) => s.time === f.validTime && sameGrid(s.grid, f.grid));
+    if (same >= 0 && slots[same].refTime >= f.refTime) continue;
+    const slot = { time: f.validTime, grid: f.grid, height: f.values, file, refTime: f.refTime };
+    if (same >= 0) slots[same] = slot;
+    else slots.push(slot);
+  }
+  return slots.sort((a, b) => a.time - b.time);
+}
+
+/** Water level slots grouped by grid geometry, deduped per valid time (newest refTime, then later file), finest grid first. */
+export function buildWaterLevelSeries(all: WaterLevelSlot[]): WaterLevelSeries[] {
+  const groups: Array<{ grid: Grib2Grid; raw: WaterLevelSlot[] }> = [];
+  for (const s of all) {
+    let g = groups.find((x) => sameGrid(x.grid, s.grid));
+    if (!g) groups.push((g = { grid: s.grid, raw: [] }));
+    g.raw.push(s);
+  }
+  return groups
+    .map(({ grid, raw }) => {
+      const ranked = raw
+        .slice()
+        .sort((a, b) => a.time - b.time || b.refTime - a.refTime || (a.file < b.file ? 1 : a.file > b.file ? -1 : 0));
+      const slots: WaterLevelSlot[] = [];
+      for (const s of ranked) if (slots.length === 0 || slots[slots.length - 1].time !== s.time) slots.push(s);
+      return { grid, files: [...new Set(raw.map((s) => s.file))].sort(), slots };
+    })
+    .sort((a, b) => Math.abs(a.grid.di * a.grid.dj) - Math.abs(b.grid.di * b.grid.dj) || (a.files[0] < b.files[0] ? -1 : 1));
 }
 
 /** Surface types acceptable as "the surface current": water surface or a depth below it. */
@@ -198,6 +260,7 @@ function buildSlots(fields: Grib2Field[], file: string, warnings: string[]): Tim
 export interface GribFileCacheEntry {
   sig: string;
   slots: TimeSlot[];
+  levels: WaterLevelSlot[];
   warnings: string[];
 }
 export type GribFileCache = Map<string, GribFileCacheEntry>;
@@ -292,6 +355,7 @@ export function loadGribDir(dir: string, cache?: GribFileCache): GribCurrentsDat
 
   const warnings: string[] = [];
   const slots: TimeSlot[] = [];
+  const levels: WaterLevelSlot[] = [];
   const files: string[] = [];
   const present = new Set<string>();
   for (const name of entries) {
@@ -307,37 +371,39 @@ export function loadGribDir(dir: string, cache?: GribFileCache): GribCurrentsDat
 
     const cached = cache?.get(name);
     let fileSlots: TimeSlot[];
+    let fileLevels: WaterLevelSlot[];
     let fileWarnings: string[];
     if (cached && cached.sig === sig) {
-      ({ slots: fileSlots, warnings: fileWarnings } = cached);
+      ({ slots: fileSlots, levels: fileLevels, warnings: fileWarnings } = cached);
     } else {
       fileWarnings = [];
       fileSlots = [];
+      fileLevels = [];
       try {
         const { fields, skipped } = parseGrib2(fs.readFileSync(full));
         for (const s of skipped) fileWarnings.push(`${name}: ${s}`);
         fileSlots = buildSlots(fields, name, fileWarnings);
         fileSlots.sort((a, b) => a.time - b.time);
-        if (fileSlots.length === 0 && fields.length > 0) {
+        fileLevels = buildWaterLevelSlots(fields, name);
+        if (fileSlots.length === 0 && fileLevels.length === 0 && fields.length > 0) {
           fileWarnings.push(`${name}: no ocean-current fields (discipline 10, category 1) found`);
         }
       } catch (e) {
         fileWarnings.push(`${name}: ${e instanceof Error ? e.message : String(e)}`);
       }
-      cache?.set(name, { sig, slots: fileSlots, warnings: fileWarnings });
+      cache?.set(name, { sig, slots: fileSlots, levels: fileLevels, warnings: fileWarnings });
     }
 
     warnings.push(...fileWarnings);
-    if (fileSlots.length > 0) {
-      slots.push(...fileSlots);
-      files.push(name);
-    }
+    slots.push(...fileSlots);
+    levels.push(...fileLevels);
+    if (fileSlots.length > 0 || fileLevels.length > 0) files.push(name);
   }
   // Deleted files must not pin their decoded arrays in memory forever.
   if (cache) {
     for (const key of [...cache.keys()]) if (!present.has(key)) cache.delete(key);
   }
-  return { dir, files, series: buildGridSeries(slots), warnings };
+  return { dir, files, series: buildGridSeries(slots), waterLevels: buildWaterLevelSeries(levels), warnings };
 }
 
 /**

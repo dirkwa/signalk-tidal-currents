@@ -33,7 +33,7 @@ function fakeGribState() {
     file: 'test.grb2',
     refTime: Date.UTC(2026, 6, 4, 12, 0, 0),
   };
-  const data = { dir: 'test', files: ['test.grb2'], series: buildGridSeries([slot]), warnings: [] };
+  const data = { dir: 'test', files: ['test.grb2'], series: buildGridSeries([slot]), waterLevels: [], warnings: [] };
   return { get: () => data, error: null };
 }
 

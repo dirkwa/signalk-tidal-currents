@@ -6,11 +6,12 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
+import { openS104 } from '@dirkwa/s-100/s104';
 import { openS111 } from '@dirkwa/s-100/s111';
 
 import { loadGribDir } from '../dist/gribcurrents.js';
 import { S100_MARKER, boxAround, createS100Output, gridWindow, removeS100Output, slotsAhead } from '../dist/s100Output.js';
-import { HOUR, ROOT, T0, gribDirOf, uvFields } from './grid-testutil.js';
+import { HOUR, ROOT, T0, fld, gribDirOf, uvFields } from './grid-testutil.js';
 
 const KNOT = 0.514444;
 
@@ -190,4 +191,63 @@ test('slotsAhead starts at the time in force', () => {
     slotsAhead(slots, T0 - HOUR, 1).map((s) => s.time),
     [T0],
   );
+});
+
+/** Water levels (discipline 10, category 3, param 1) on a 4×4 grid at 0.2° from (49 N, 1 E): 0.5 m rising 0.25 m an hour, node 5 dry. */
+function waterLevelFields(hours: number[]) {
+  return hours.map((h) => {
+    const values = new Array(16).fill(0.5 + 0.25 * h);
+    values[5] = NaN;
+    return { ...fld(1, 0, 49, 1, 0.2, 4, h), category: 3, values };
+  });
+}
+
+test('GRIB water levels are kept apart from the currents', () => {
+  const dir = gribDirOf({ 'cur.grb2': uvFields(50, 2, 0.1, 5), 'wl.grb2': waterLevelFields([0, 1]) });
+  const data = loadGribDir(dir);
+  assert.ok(data);
+  assert.equal(data.series.length, 1, 'only the current grid is a current series');
+  assert.equal(data.waterLevels.length, 1);
+  assert.equal(data.waterLevels[0].slots.length, 2);
+  assert.deepEqual(data.files.sort(), ['cur.grb2', 'wl.grb2']);
+  const levelsOnly = loadGribDir(gribDirOf({ 'wl.grb2': waterLevelFields([0]) }));
+  assert.ok(levelsOnly);
+  assert.equal(levelsOnly.series.length, 0);
+  assert.ok(!levelsOnly.warnings.some((w) => /no ocean-current fields/.test(w)), levelsOnly.warnings.join('; '));
+});
+
+test('S-104 water levels go into the same exchange set', async () => {
+  const dir = gribDirOf({ 'cur.grb2': uvFields(50, 2, 0.1, 5), 'wl.grb2': waterLevelFields([0, 1, 2]) });
+  const data = loadGribDir(dir);
+  assert.ok(data);
+  const folder = folderIn('both');
+  const out = createS100Output({
+    folder,
+    radiusNm: 0,
+    hoursAhead: 72,
+    grib: () => data,
+    position: () => null,
+    log: () => {},
+    now: () => T0,
+  });
+  await out.tick();
+  assert.equal(out.status().datasets, 2);
+  const [h5] = fs.readdirSync(folder).filter((n) => n.startsWith('104'));
+  assert.match(h5, /^104TCSK_1_[0-9A-F]{10}\.h5$/);
+  const catalog = fs.readFileSync(path.join(folder, 'CATALOG.XML'), 'utf8');
+  assert.match(catalog, /<S100XC:productIdentifier>S-104</);
+  assert.match(catalog, /<S100XC:productIdentifier>S-111</);
+
+  const ds = await openS104(new Uint8Array(fs.readFileSync(path.join(folder, h5))));
+  try {
+    assert.equal(ds.verticalDatum, 3, 'mean sea level');
+    const [series] = ds.series;
+    assert.equal(series.times.length, 3);
+    const first = series.read(0);
+    assert.ok(Number.isNaN(first.height[5]), 'dry node stays without a value');
+    assert.ok(Math.abs(first.height[0] - 0.5) < 1e-3);
+    assert.ok(Math.abs(series.read(2).height[0] - 1) < 1e-3);
+  } finally {
+    ds.close();
+  }
 });

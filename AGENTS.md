@@ -63,7 +63,11 @@ harmonic currents — see `specs/utcef-specification.md` in `router-data`).
   to `skipped`, never throw.
 - `src/gribcurrents.ts` — GRIB current source. Pairs discipline 10 /
   category 1 fields (u/v params 2/3 or dir/speed 0/1; direction =
-  TOWARD) per valid time, shallowest level wins. **Series model**: one
+  TOWARD) per valid time, shallowest level wins. Water level fields
+  (discipline 10 / category 3 / param 1, deviation of sea level from mean)
+  are kept apart in `data.waterLevels` (one `WaterLevelSeries` per grid,
+  newest `refTime` per valid time); they never reach the resolver or the
+  current lookups — only the S-100 output reads them. **Series model**: one
   `GridSeries` per distinct grid geometry (`data.series`, no merged slot
   list, no cross-grid dedup). A series dedups per valid time **within its
   grid**: shallowest depth, then newest `refTime`, then later file name; series
@@ -277,11 +281,12 @@ harmonic currents — see `specs/utcef-specification.md` in `router-data`).
      only the in-view station winners (UTCEF; legacy with `stations=1`), each
      at its own position.
 - `src/s100Output.ts` — optional S-100 output (off by default): each GRIB
-  `GridSeries`, cut to a box around the vessel (re-centred after a quarter
-  of the radius) and to the slots from the one in force now, written as an
-  S-111 2.0 dataset on the grid's own nodes (no resampling) with
-  `@dirkwa/s-100`'s `writeS111`, plus a `CATALOG.XML` (S-100 exchange set,
-  not for navigation) for a chart provider. The writer is **imported
+  current `GridSeries` as S-111 2.0 (`writeS111`) and each water level series
+  (`data.waterLevels`) as S-104 2.0 (`writeS104`, datum mean sea level),
+  cut to a box around the vessel (re-centred after a quarter of the radius)
+  and to the slots from the one in force now, on the grid's own nodes (no
+  resampling), plus a `CATALOG.XML` (S-100 exchange set, not for
+  navigation) for a chart provider. `@dirkwa/s-100` is **imported
   dynamically** only while the output is on (it needs Node 22.18+ and
   WebAssembly). File names carry a content hash so plotters caching by URL
   never show an old forecast; files go in before the catalog names them and

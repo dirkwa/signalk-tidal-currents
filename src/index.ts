@@ -269,11 +269,12 @@ function pluginConstructor(app: any) {
           },
           s100Output: {
             type: 'boolean',
-            title: 'Write S-100 (S-111) exchange set',
+            title: 'Write S-100 exchange set (S-111, S-104)',
             description:
-              'Write the GRIB2 current forecasts as an IHO S-111 exchange set (HDF5 + CATALOG.XML, not for ' +
-              'navigation) into the S-100 folder below, for a chart provider that serves S-100 exchange sets ' +
-              '(signalk-charts-provider-simple) and a chart plotter that draws S-111 (Freeboard-SK). Rewritten ' +
+              'Write the GRIB2 forecasts as an IHO S-100 exchange set (HDF5 + CATALOG.XML, not for navigation): ' +
+              'currents as S-111, water levels (deviation of sea level from mean) as S-104, into the S-100 ' +
+              'folder below, for a chart provider that serves S-100 exchange sets (signalk-charts-provider-simple) ' +
+              'and a chart plotter that draws them (Freeboard-SK). Rewritten ' +
               'when the GRIB data changes, a forecast hour passes or the vessel moves. To get only this output, ' +
               'also turn off "Publish environment.current". Needs Node.js 22.18 or newer.',
             default: DEFAULTS.s100Output,
@@ -480,6 +481,9 @@ function pluginConstructor(app: any) {
         if (g && g.series.length > 0) {
           parts.push(`${g.files.length} GRIB file(s), ${g.series.length} grid(s), ${gribSlotCount(g)} forecast times`);
         }
+        if (g && g.waterLevels.length > 0) {
+          parts.push(`${g.waterLevels.length} GRIB water level grid(s)`);
+        }
         const u = state.utcef?.get();
         if (u && u.currentStations.length > 0) {
           parts.push(`${u.currentStations.length} UTCEF current station(s)`);
@@ -487,10 +491,10 @@ function pluginConstructor(app: any) {
         if (s100Status) {
           parts.push(
             s100Status.error
-              ? `S-111 output failed: ${s100Status.error}`
+              ? `S-100 output failed: ${s100Status.error}`
               : s100Status.waiting
-                ? `S-111 output ${s100Status.waiting}`
-                : `${s100Status.datasets} S-111 dataset(s) written`,
+                ? `S-100 output ${s100Status.waiting}`
+                : `${s100Status.datasets} S-100 dataset(s) written`,
           );
         }
         if (parts.length > 0) {
