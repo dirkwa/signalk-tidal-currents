@@ -251,3 +251,49 @@ test('S-104 water levels go into the same exchange set', async () => {
     ds.close();
   }
 });
+
+test('with the separation surface, S-104 water levels are written above LAT', async () => {
+  const data = loadGribDir(gribDirOf({ 'wl.grb2': waterLevelFields([0, 1]) }));
+  assert.ok(data);
+  // LAT 2 m below MSL west of 1.3 E, no surface east of it.
+  const surface = {
+    header: { lon0: 0, lat0: 0, di: 1, dj: 1, ni: 360, nj: 180, scale: 0.01, nodata: 65535, attribution: 'test' },
+    separation: (_lat: number, lon: number) => (lon < 1.3 ? 2 : NaN),
+  };
+  const folder = folderIn('lat');
+  const out = createS100Output({
+    folder,
+    radiusNm: 0,
+    hoursAhead: 72,
+    grib: () => data,
+    position: () => null,
+    separation: () => surface,
+    log: () => {},
+    now: () => T0,
+  });
+  await out.tick();
+  const [h5] = fs.readdirSync(folder).filter((n) => n.startsWith('104'));
+  const ds = await openS104(new Uint8Array(fs.readFileSync(path.join(folder, h5))));
+  try {
+    assert.equal(ds.verticalDatum, 23, 'lowest astronomical tide');
+    const first = ds.series[0].read(0);
+    assert.ok(Math.abs(first.height[0] - 2.5) < 1e-3, `west node ${first.height[0]}`);
+    assert.ok(Number.isNaN(first.height[3]), 'a node the surface does not reach has no level');
+  } finally {
+    ds.close();
+  }
+
+  // Losing the surface rewrites the set on mean sea level.
+  const without = createS100Output({
+    folder,
+    radiusNm: 0,
+    hoursAhead: 72,
+    grib: () => data,
+    position: () => null,
+    log: () => {},
+    now: () => T0,
+  });
+  await without.tick();
+  const [again] = fs.readdirSync(folder).filter((n) => n.startsWith('104'));
+  assert.notEqual(again, h5);
+});

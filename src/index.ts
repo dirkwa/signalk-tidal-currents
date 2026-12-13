@@ -42,6 +42,7 @@ import {
   resolveDatasetStack,
   savePriorityOverrideAtomic,
 } from './priority.js';
+import { mslLatFile } from './mslLat.js';
 import { S100Output, S100OutputStatus, createS100Output, removeS100Output } from './s100Output.js';
 import { UTCEF_EXT_RE, createUtcefSource, listDataFilesRecursive } from './utcef.js';
 
@@ -83,6 +84,8 @@ const DEFAULTS: Config = {
 
 /** How often the S-100 output checks whether its exchange set is out of date. */
 const S100_CHECK_MS = 60_000;
+/** The MSL-LAT separation surface in the plugin's data folder; with it, S-104 is written above LAT. */
+const MSL_LAT_FILE = 'msl-lat.gz';
 
 // Deliberately loose server typing: the plugin only touches a small,
 // long-stable subset of the ServerAPI surface.
@@ -594,6 +597,7 @@ function pluginConstructor(app: any) {
           hoursAhead: Math.max(1, config.s100HoursAhead),
           grib: () => state.grib?.get() ?? null,
           position: () => readVesselPosition(app),
+          separation: mslLatFile(path.join(defaultDataDir(app), MSL_LAT_FILE), (msg) => console.warn(`[${PLUGIN_ID}] ${msg}`)),
           log: (msg) => console.warn(`[${PLUGIN_ID}] ${msg}`),
         });
         const check = () => {

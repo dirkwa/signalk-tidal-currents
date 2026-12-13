@@ -282,7 +282,8 @@ harmonic currents — see `specs/utcef-specification.md` in `router-data`).
      at its own position.
 - `src/s100Output.ts` — optional S-100 output (off by default): each GRIB
   current `GridSeries` as S-111 2.0 (`writeS111`) and each water level series
-  (`data.waterLevels`) as S-104 2.0 (`writeS104`, datum mean sea level),
+  (`data.waterLevels`) as S-104 2.0 (`writeS104`; above LAT, datum 23,
+  with the separation surface of `src/mslLat.ts`, else mean sea level, 3),
   cut to a box around the vessel (re-centred after a quarter of the radius)
   and to the slots from the one in force now, on the grid's own nodes (no
   resampling), plus a `CATALOG.XML` (S-100 exchange set, not for
@@ -292,6 +293,10 @@ harmonic currents — see `specs/utcef-specification.md` in `router-data`).
   never show an old forecast; files go in before the catalog names them and
   leave after it stops. Only a folder that is empty or carries the marker
   file `.signalk-tidal-currents-s100` is ever written or cleaned.
+- `src/mslLat.ts` — the MSL-LAT separation surface (`MSLLAT1`: gzip, a
+  JSON header line, uint16 grid south to north, metres LAT lies below MSL),
+  bilinear over sea corners, nearest sea cell within two cells at the coast;
+  `mslLatFile` re-reads it when the file changes.
 - `src/index.ts` — plugin entry. Publishes `environment.current` deltas
   (v1 data model) via `resolveVector` (GRIB not distance-limited;
   stations within `stationReachKm(state)`, i.e. `maxStationDistanceKm`

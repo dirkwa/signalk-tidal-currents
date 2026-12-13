@@ -8,7 +8,8 @@
  * chart folder of a chart provider that serves S-100 exchange sets
  * (signalk-charts-provider-simple), so a chart plotter draws them like any
  * other S-111 and S-104 data. Water levels are the GRIB's deviation of sea
- * level from mean, so S-104 states mean sea level as their datum.
+ * level from mean; with the MSL-LAT separation surface they are written above
+ * LAT, the datum of the charted depths, otherwise on mean sea level.
  *
  * Each dataset is cut to a box around the vessel (or the whole grid) and to
  * the forecast times from the current one on. The set is rewritten when the
@@ -26,6 +27,7 @@ import * as path from 'path';
 
 import type { Grib2Grid } from './grib2.js';
 import type { GribCurrentsData, TimeSlot, WaterLevelSlot } from './gribcurrents.js';
+import type { MslLatSurface } from './mslLat.js';
 import { KNOTS_TO_MS } from './predict.js';
 
 const RAD2DEG = 180 / Math.PI;
@@ -38,6 +40,7 @@ const PRODUCER = 'TCSK';
 const OWN_DATASET_RE = /^(104|111)TCSK[A-Z0-9_-]*\.h5$/;
 /** S-100 vertical datum code of mean sea level, what GRIB water levels deviate from. */
 const MEAN_SEA_LEVEL = 3;
+const LOWEST_ASTRONOMICAL_TIDE = 23;
 
 export type Product = 'S-104' | 'S-111';
 
@@ -55,6 +58,8 @@ export interface S100OutputOptions {
   grib: () => GribCurrentsData | null;
   /** The vessel position, or null when unknown. */
   position: () => { lat: number; lon: number } | null;
+  /** How far LAT lies below MSL; with it, S-104 is written on LAT, the datum of the charted depths. */
+  separation?: () => MslLatSurface | null;
   log: (msg: string) => void;
   now?: () => number;
 }
@@ -176,6 +181,18 @@ export function windowHeights(plan: Window, slot: WaterLevelSlot): Float32Array 
   const heights = new Float32Array(plan.columns * plan.rows);
   for (let k = 0; k < heights.length; k++) heights[k] = slot.height[nodeIndex(plan, k)];
   return heights;
+}
+
+/** Metres LAT lies below MSL per window node; NaN where the surface has no sea. */
+export function windowSeparation(plan: Window, surface: MslLatSurface): Float32Array {
+  const b = planBounds(plan);
+  const sep = new Float32Array(plan.columns * plan.rows);
+  for (let k = 0; k < sep.length; k++) {
+    const r = Math.floor(k / plan.columns);
+    const c = k - r * plan.columns;
+    sep[k] = surface.separation(b.originLat + r * plan.grid.dj, normLon(b.originLon + c * plan.grid.di));
+  }
+  return sep;
 }
 
 /** Speed (knots) and direction (degrees true, toward) per window node for one slot; NaN where the grid has no value. */
@@ -300,7 +317,7 @@ const loadWriter = () =>
   ]).then(([s104, s111, ts]) => ({ writeS104: s104.writeS104, writeS111: s111.writeS111, DataDynamicity: ts.DataDynamicity })));
 
 /** Writes one plan as S-111 or S-104 bytes. */
-export async function datasetBytes(plan: DatasetPlan): Promise<Uint8Array> {
+export async function datasetBytes(plan: DatasetPlan, surface: MslLatSurface | null = null): Promise<Uint8Array> {
   const { writeS104, writeS111, DataDynamicity } = await loadWriter();
   const b = planBounds(plan);
   const g = plan.grid;
@@ -316,7 +333,12 @@ export async function datasetBytes(plan: DatasetPlan): Promise<Uint8Array> {
     issued: new Date(Math.max(...plan.slots.map((s) => s.refTime))).toISOString(),
   };
   if (plan.product === 'S-104') {
-    return writeS104({ ...common, verticalDatum: MEAN_SEA_LEVEL, heights: plan.slots.map((slot) => windowHeights(plan, slot)) });
+    const heights = plan.slots.map((slot) => windowHeights(plan, slot));
+    if (!surface) return writeS104({ ...common, verticalDatum: MEAN_SEA_LEVEL, heights });
+    // Above LAT; a node the surface does not reach has no level rather than one on another datum.
+    const sep = windowSeparation(plan, surface);
+    for (const h of heights) for (let k = 0; k < h.length; k++) h[k] += sep[k];
+    return writeS104({ ...common, verticalDatum: LOWEST_ASTRONOMICAL_TIDE, heights });
   }
   const speeds: Float32Array[] = [];
   const directions: Float32Array[] = [];
@@ -346,6 +368,7 @@ export function createS100Output(opts: S100OutputOptions): S100Output {
   const now = opts.now ?? Date.now;
   let lastKey: string | null = null;
   let lastData: GribCurrentsData | null = null;
+  let lastSurface: MslLatSurface | null = null;
   let center: { lat: number; lon: number } | null = null;
   let busy = false;
   const status: S100OutputStatus = { datasets: 0, waiting: 'not written yet', error: null };
@@ -360,7 +383,7 @@ export function createS100Output(opts: S100OutputOptions): S100Output {
     return boxAround(center!.lat, center!.lon, opts.radiusNm);
   };
 
-  const write = async (plans: DatasetPlan[]): Promise<number> => {
+  const write = async (plans: DatasetPlan[], surface: MslLatSurface | null): Promise<number> => {
     if (!folderIsOurs(opts.folder)) {
       throw new Error(`${opts.folder} holds files this plugin did not write; choose an empty or new folder for the S-100 output`);
     }
@@ -376,7 +399,7 @@ export function createS100Output(opts: S100OutputOptions): S100Output {
         );
         continue;
       }
-      const bytes = await datasetBytes(plan);
+      const bytes = await datasetBytes(plan, surface);
       const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 10).toUpperCase();
       const file = `${plan.product.slice(2)}${PRODUCER}_${index}_${hash}.h5`;
       const target = path.join(opts.folder, file);
@@ -423,11 +446,13 @@ export function createS100Output(opts: S100OutputOptions): S100Output {
           return;
         }
         const plans = data ? planDatasets(data, box, now(), opts.hoursAhead) : [];
+        const surface = opts.separation?.() ?? null;
         const key = plans.map(planKey).join('|');
-        if (key === lastKey && data === lastData) return;
-        const count = await write(plans);
+        if (key === lastKey && data === lastData && surface === lastSurface) return;
+        const count = await write(plans, surface);
         lastKey = key;
         lastData = data;
+        lastSurface = surface;
         status.datasets = count;
         status.waiting = count === 0 ? 'no GRIB2 forecast covers the area ahead' : null;
         status.error = null;

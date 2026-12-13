@@ -427,8 +427,16 @@ water levels with the IHO portrayal, time step by time step.
 
 Water levels are GRIB2 fields of discipline 10, category 3, parameter 1
 (deviation of sea level from mean, in metres), as ocean models deliver their
-sea surface height. S-104 states mean sea level as their datum, so they are
-not chart datum (LAT) heights. They are used for nothing else in the plugin.
+sea surface height, about mean sea level. Charted depths are on chart datum,
+mostly lowest astronomical tide (LAT), and a plotter adds an S-104 level to
+them, so the plugin writes S-104 above LAT: each level plus how far LAT lies
+below mean sea level there, read from a global separation surface computed
+from the EOT20 tide model (CC BY 4.0) in the plugin's data folder
+(`msl-lat.gz`). The surface leaves out non-astronomical constituents, so it
+errs towards less water, not more. A node the surface does not reach has no
+level. Without the surface, S-104 is written on mean sea level (datum 3),
+which a plotter must not add to LAT depths. Water levels are used for
+nothing else in the plugin.
 
 The set is rewritten when the GRIB data changes, a forecast time passes or
 the vessel has moved a quarter of the radius. The default folder is a
