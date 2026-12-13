@@ -276,6 +276,17 @@ harmonic currents — see `specs/utcef-specification.md` in `router-data`).
      With no GRIB grid reaching the bbox there is no lattice: `/grid` returns
      only the in-view station winners (UTCEF; legacy with `stations=1`), each
      at its own position.
+- `src/s100Output.ts` — optional S-100 output (off by default): each GRIB
+  `GridSeries`, cut to a box around the vessel (re-centred after a quarter
+  of the radius) and to the slots from the one in force now, written as an
+  S-111 2.0 dataset on the grid's own nodes (no resampling) with
+  `@dirkwa/s-100`'s `writeS111`, plus a `CATALOG.XML` (S-100 exchange set,
+  not for navigation) for a chart provider. The writer is **imported
+  dynamically** only while the output is on (it needs Node 22.18+ and
+  WebAssembly). File names carry a content hash so plotters caching by URL
+  never show an old forecast; files go in before the catalog names them and
+  leave after it stops. Only a folder that is empty or carries the marker
+  file `.signalk-tidal-currents-s100` is ever written or cleaned.
 - `src/index.ts` — plugin entry. Publishes `environment.current` deltas
   (v1 data model) via `resolveVector` (GRIB not distance-limited;
   stations within `stationReachKm(state)`, i.e. `maxStationDistanceKm`

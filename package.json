@@ -83,6 +83,7 @@
     "typescript-eslint": "8.72.1"
   },
   "dependencies": {
+    "@dirkwa/s-100": "^1.2.0",
     "basic-ftp": "^6.0.1",
     "jpeg2000": "^1.1.1"
   }

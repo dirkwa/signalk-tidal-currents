@@ -42,6 +42,7 @@ import {
   resolveDatasetStack,
   savePriorityOverrideAtomic,
 } from './priority.js';
+import { S100Output, S100OutputStatus, createS100Output, removeS100Output } from './s100Output.js';
 import { UTCEF_EXT_RE, createUtcefSource, listDataFilesRecursive } from './utcef.js';
 
 const PLUGIN_ID = 'signalk-tidal-currents';
@@ -59,6 +60,10 @@ interface Config {
   catalogUrl: string;
   catalogRefreshHours: number;
   sourcePriority: SourceType[];
+  s100Output: boolean;
+  s100Folder: string;
+  s100RadiusNm: number;
+  s100HoursAhead: number;
 }
 
 const DEFAULTS: Config = {
@@ -70,7 +75,14 @@ const DEFAULTS: Config = {
   catalogUrl: DEFAULT_CATALOG_URL,
   catalogRefreshHours: 24,
   sourcePriority: DEFAULT_PRIORITY,
+  s100Output: false,
+  s100Folder: '',
+  s100RadiusNm: 100,
+  s100HoursAhead: 72,
 };
+
+/** How often the S-100 output checks whether its exchange set is out of date. */
+const S100_CHECK_MS = 60_000;
 
 // Deliberately loose server typing: the plugin only touches a small,
 // long-stable subset of the ServerAPI surface.
@@ -83,6 +95,18 @@ const DEFAULTS: Config = {
 /* eslint-disable @typescript-eslint/no-explicit-any */
 function defaultDataDir(app: any): string {
   return app.getDataDirPath ? app.getDataDirPath() : '.';
+}
+
+/**
+ * Default S-100 output folder: a subfolder of the chart folder
+ * signalk-charts-provider-simple serves by default (the shared host chart
+ * folder a container install names in SIGNALK_CHARTS_HOST_PATH, else
+ * `charts-simple` beside the server's plugin config), so the exchange set is
+ * served as charts without any setup.
+ */
+function defaultS100Folder(app: any): string {
+  const charts = process.env.SIGNALK_CHARTS_HOST_PATH || path.join(path.dirname(path.dirname(defaultDataDir(app))), 'charts-simple');
+  return path.join(charts, 'tidal-currents');
 }
 
 /** Shared by the delta-publish loop and ManagerState.getVesselPosition — the one place that reads/validates navigation.position off the server API. */
@@ -109,6 +133,7 @@ const AUTO_DOWNLOAD_NOT_STARTED: AutoDownloadController = {
 
 function pluginConstructor(app: any) {
   let timer: ReturnType<typeof setInterval> | null = null;
+  let s100Timer: ReturnType<typeof setInterval> | null = null;
   let catalogRefreshTimer: ReturnType<typeof setInterval> | null = null;
   let autoDownload: AutoDownloadController | null = null;
   const state: ApiState = { data: null, error: 'not started' };
@@ -240,6 +265,39 @@ function pluginConstructor(app: any) {
             title: 'Catalog Refresh Interval (hours)',
             description: 'Re-fetch the catalog at most this often; a failed refresh keeps serving the last cached copy.',
             default: DEFAULTS.catalogRefreshHours,
+            minimum: 1,
+          },
+          s100Output: {
+            type: 'boolean',
+            title: 'Write S-100 (S-111) exchange set',
+            description:
+              'Write the GRIB2 current forecasts as an IHO S-111 exchange set (HDF5 + CATALOG.XML, not for ' +
+              'navigation) into the S-100 folder below, for a chart provider that serves S-100 exchange sets ' +
+              '(signalk-charts-provider-simple) and a chart plotter that draws S-111 (Freeboard-SK). Rewritten ' +
+              'when the GRIB data changes, a forecast hour passes or the vessel moves. To get only this output, ' +
+              'also turn off "Publish environment.current". Needs Node.js 22.18 or newer.',
+            default: DEFAULTS.s100Output,
+          },
+          s100Folder: {
+            type: 'string',
+            title: 'S-100 Folder',
+            description:
+              'Folder for the exchange set, inside the chart folder of the chart provider. It must be empty or ' +
+              "already hold this plugin's output; turning the output off removes it again.",
+            default: defaultS100Folder(app),
+          },
+          s100RadiusNm: {
+            type: 'number',
+            title: 'S-100 Area Radius (NM)',
+            description: 'Only the forecast within this distance of the vessel is written; 0 writes each GRIB grid whole.',
+            default: DEFAULTS.s100RadiusNm,
+            minimum: 0,
+          },
+          s100HoursAhead: {
+            type: 'number',
+            title: 'S-100 Forecast Hours',
+            description: 'Forecast hours ahead to write, from the forecast time in force now.',
+            default: DEFAULTS.s100HoursAhead,
             minimum: 1,
           },
         },
@@ -411,6 +469,7 @@ function pluginConstructor(app: any) {
       autoDownload = createAutoDownloadScheduler(mgr, { log: (msg) => console.log(`[${PLUGIN_ID}] ${msg}`) });
       mgr.autoDownload = autoDownload;
 
+      let s100Status: S100OutputStatus | null = null;
       const updateStatus = () => {
         const parts: string[] = [];
         if (state.data) {
@@ -424,6 +483,15 @@ function pluginConstructor(app: any) {
         const u = state.utcef?.get();
         if (u && u.currentStations.length > 0) {
           parts.push(`${u.currentStations.length} UTCEF current station(s)`);
+        }
+        if (s100Status) {
+          parts.push(
+            s100Status.error
+              ? `S-111 output failed: ${s100Status.error}`
+              : s100Status.waiting
+                ? `S-111 output ${s100Status.waiting}`
+                : `${s100Status.datasets} S-111 dataset(s) written`,
+          );
         }
         if (parts.length > 0) {
           app.setPluginStatus(`Loaded ${parts.join(' + ')}`);
@@ -514,6 +582,35 @@ function pluginConstructor(app: any) {
         timer = setInterval(publish, Math.max(10, config.updateSeconds) * 1000);
       }
 
+      const s100Folder = config.s100Folder && config.s100Folder.trim() !== '' ? config.s100Folder : defaultS100Folder(app);
+      if (config.s100Output) {
+        const output: S100Output = createS100Output({
+          folder: s100Folder,
+          radiusNm: Math.max(0, config.s100RadiusNm),
+          hoursAhead: Math.max(1, config.s100HoursAhead),
+          grib: () => state.grib?.get() ?? null,
+          position: () => readVesselPosition(app),
+          log: (msg) => console.warn(`[${PLUGIN_ID}] ${msg}`),
+        });
+        const check = () => {
+          void output.tick().then(() => {
+            const next = output.status();
+            if (JSON.stringify(next) !== JSON.stringify(s100Status)) {
+              s100Status = next;
+              updateStatus();
+            }
+          });
+        };
+        check();
+        s100Timer = setInterval(check, S100_CHECK_MS);
+      } else {
+        try {
+          removeS100Output(s100Folder);
+        } catch (e) {
+          console.warn(`[${PLUGIN_ID}] could not remove the S-100 output in ${s100Folder}: ${e}`);
+        }
+      }
+
       // Last, so the handle never serves a start() that threw halfway (the
       // server then shows the plugin as failed). The emit follows `running`:
       // an onPropertyValues callback runs synchronously and may call at once.
@@ -533,6 +630,10 @@ function pluginConstructor(app: any) {
       if (timer) {
         clearInterval(timer);
         timer = null;
+      }
+      if (s100Timer) {
+        clearInterval(s100Timer);
+        s100Timer = null;
       }
       if (catalogRefreshTimer) {
         clearInterval(catalogRefreshTimer);
