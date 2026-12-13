@@ -42,7 +42,7 @@ import {
   resolveDatasetStack,
   savePriorityOverrideAtomic,
 } from './priority.js';
-import { mslLatFile } from './mslLat.js';
+import { mslLatFile, mslLatUrl, refreshMslLat } from './mslLat.js';
 import { S100Output, S100OutputStatus, createS100Output, removeS100Output } from './s100Output.js';
 import { UTCEF_EXT_RE, createUtcefSource, listDataFilesRecursive } from './utcef.js';
 
@@ -86,6 +86,8 @@ const DEFAULTS: Config = {
 const S100_CHECK_MS = 60_000;
 /** The MSL-LAT separation surface in the plugin's data folder; with it, S-104 is written above LAT. */
 const MSL_LAT_FILE = 'msl-lat.gz';
+/** How often the S-100 output checks whether the surface is due for download. */
+const MSL_LAT_CHECK_MS = 86400_000;
 
 // Deliberately loose server typing: the plugin only touches a small,
 // long-stable subset of the ServerAPI surface.
@@ -600,14 +602,24 @@ function pluginConstructor(app: any) {
           separation: mslLatFile(path.join(defaultDataDir(app), MSL_LAT_FILE), (msg) => console.warn(`[${PLUGIN_ID}] ${msg}`)),
           log: (msg) => console.warn(`[${PLUGIN_ID}] ${msg}`),
         });
+        const mslLatPath = path.join(defaultDataDir(app), MSL_LAT_FILE);
+        const catalogUrl = config.catalogUrl && config.catalogUrl.trim() !== '' ? config.catalogUrl : DEFAULT_CATALOG_URL;
+        let mslLatCheckedAt = 0;
         const check = () => {
-          void output.tick().then(() => {
-            const next = output.status();
-            if (JSON.stringify(next) !== JSON.stringify(s100Status)) {
-              s100Status = next;
-              updateStatus();
-            }
-          });
+          const due = Date.now() - mslLatCheckedAt > MSL_LAT_CHECK_MS;
+          if (due) mslLatCheckedAt = Date.now();
+          const ready = due
+            ? refreshMslLat({ url: mslLatUrl(catalogUrl), file: mslLatPath, log: (msg) => console.warn(`[${PLUGIN_ID}] ${msg}`) })
+            : Promise.resolve(false);
+          void ready
+            .then(() => output.tick())
+            .then(() => {
+              const next = output.status();
+              if (JSON.stringify(next) !== JSON.stringify(s100Status)) {
+                s100Status = next;
+                updateStatus();
+              }
+            });
         };
         check();
         s100Timer = setInterval(check, S100_CHECK_MS);

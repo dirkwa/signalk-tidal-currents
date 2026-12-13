@@ -7,7 +7,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-import { encodeMslLat, loadMslLat, parseMslLat } from '../dist/mslLat.js';
+import { MSL_LAT_MAX_AGE_MS, encodeMslLat, loadMslLat, mslLatUrl, parseMslLat, refreshMslLat } from '../dist/mslLat.js';
 
 const NODATA = 65535;
 
@@ -52,4 +52,37 @@ test('a missing file is no surface; a broken one throws', () => {
   assert.equal(loadMslLat(path.join(dir, 'none.gz')), null);
   fs.writeFileSync(path.join(dir, 'bad.gz'), Buffer.from('nope'));
   assert.throws(() => loadMslLat(path.join(dir, 'bad.gz')));
+});
+
+test('the surface lies beside the catalog', () => {
+  assert.equal(
+    mslLatUrl('https://raw.githubusercontent.com/marcelrv/signalk-router-data/main/tide-current-index.json'),
+    'https://raw.githubusercontent.com/marcelrv/signalk-router-data/main/datums/msl-lat.gz',
+  );
+});
+
+test('the surface is downloaded when missing or old, and a bad download keeps the old file', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'msllat-'));
+  const file = path.join(dir, 'msl-lat.gz');
+  const header = { lon0: 0, lat0: 0, di: 1, dj: 1, ni: 2, nj: 2, scale: 0.01, nodata: NODATA, attribution: 'test' };
+  const good = encodeMslLat(header, new Uint16Array(4).fill(7));
+  let calls = 0;
+  const serve = (body: Buffer, status = 200) =>
+    (async () => {
+      calls++;
+      return new Response(new Uint8Array(body), { status });
+    }) as typeof fetch;
+  const logs: string[] = [];
+  const log = (m: string) => logs.push(m);
+
+  assert.equal(await refreshMslLat({ url: 'u', file, log, fetchImpl: serve(good) }), true);
+  assert.equal(loadMslLat(file)?.separation(0.5, 0.5), 0.07);
+  assert.equal(await refreshMslLat({ url: 'u', file, log, fetchImpl: serve(good) }), false, 'fresh file is kept');
+  assert.equal(calls, 1);
+
+  const later = Date.now() + MSL_LAT_MAX_AGE_MS + 1000;
+  assert.equal(await refreshMslLat({ url: 'u', file, log, now: later, fetchImpl: serve(Buffer.from('<html>')) }), false);
+  assert.equal(await refreshMslLat({ url: 'u', file, log, now: later, fetchImpl: serve(good, 404) }), false);
+  assert.equal(logs.length, 2);
+  assert.equal(loadMslLat(file)?.separation(0.5, 0.5), 0.07, 'old file still there');
 });

@@ -140,6 +140,48 @@ export function mslLatFile(file: string, log: (msg: string) => void): () => MslL
   };
 }
 
+/** Where the surface lies beside the tide-current catalog (signalk-router-data `datums/msl-lat.gz`). */
+export function mslLatUrl(catalogUrl: string): string {
+  const slash = catalogUrl.lastIndexOf('/');
+  return `${slash >= 0 ? catalogUrl.slice(0, slash + 1) : ''}datums/msl-lat.gz`;
+}
+
+/** A file older than this is downloaded again; the surface changes only when it is recomputed. */
+export const MSL_LAT_MAX_AGE_MS = 30 * 86400_000;
+
+/**
+ * Downloads the surface into `file` when it is missing or older than
+ * `MSL_LAT_MAX_AGE_MS`. A download that is not a valid surface never replaces
+ * the file. Never throws; returns whether the file was replaced.
+ */
+export async function refreshMslLat(opts: {
+  url: string;
+  file: string;
+  log: (msg: string) => void;
+  now?: number;
+  fetchImpl?: typeof fetch;
+}): Promise<boolean> {
+  const now = opts.now ?? Date.now();
+  try {
+    if (now - fs.statSync(opts.file).mtimeMs < MSL_LAT_MAX_AGE_MS) return false;
+  } catch {
+    // missing: download
+  }
+  try {
+    const resp = await (opts.fetchImpl ?? fetch)(opts.url);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const body = Buffer.from(await resp.arrayBuffer());
+    parseMslLat(body);
+    const tmp = `${opts.file}.tmp`;
+    fs.writeFileSync(tmp, body);
+    fs.renameSync(tmp, opts.file);
+    return true;
+  } catch (e) {
+    opts.log(`MSL-LAT surface download from ${opts.url} failed: ${e instanceof Error ? e.message : String(e)}`);
+    return false;
+  }
+}
+
 /** Writes a surface file (tests and tools). */
 export function encodeMslLat(header: MslLatHeader, values: Uint16Array): Buffer {
   const body = Buffer.alloc(values.length * 2);

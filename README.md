@@ -431,8 +431,9 @@ sea surface height, about mean sea level. Charted depths are on chart datum,
 mostly lowest astronomical tide (LAT), and a plotter adds an S-104 level to
 them, so the plugin writes S-104 above LAT: each level plus how far LAT lies
 below mean sea level there, read from a global separation surface computed
-from the EOT20 tide model (CC BY 4.0) in the plugin's data folder
-(`msl-lat.gz`). The surface leaves out non-astronomical constituents, so it
+from the EOT20 tide model (CC BY 4.0). The plugin downloads it beside the
+catalog (`datums/msl-lat.gz` of signalk-router-data) into its data folder
+(`msl-lat.gz`) while the output is on, and again after 30 days. The surface leaves out non-astronomical constituents, so it
 errs towards less water, not more. A node the surface does not reach has no
 level. Without the surface, S-104 is written on mean sea level (datum 3),
 which a plotter must not add to LAT depths. Water levels are used for
