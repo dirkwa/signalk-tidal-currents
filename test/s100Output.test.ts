@@ -192,6 +192,14 @@ test('a regional grid is found past the antimeridian of its west edge, and a box
   assert.equal(gridWindow(global, all)?.columns, 360);
 });
 
+test('a box wider than a regional grid, crossing the antimeridian, takes the whole grid', () => {
+  const regional = { ni: 11, nj: 181, lat0: -90, lon0: 10, di: 1, dj: 1, globalLon: false };
+  const wide = boxAround(0, 0, 10200);
+  const w = gridWindow(regional, wide);
+  assert.deepEqual([w?.iMin, w?.columns], [0, 11]);
+  assert.equal(gridWindow(regional, boxAround(0, -160, 60)), null);
+});
+
 test('a short horizon keeps the times around it; a series is old only when its source has ended', async () => {
   const slots = [0, 3, 6].map((h) => ({ time: T0 + h * HOUR }) as Parameters<typeof slotsAhead>[0][number]);
   assert.deepEqual(

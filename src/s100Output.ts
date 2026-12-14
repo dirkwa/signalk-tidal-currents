@@ -122,32 +122,46 @@ export function boxAround(lat: number, lon: number, radiusNm: number): Box {
  */
 export function gridWindow(grid: Grib2Grid, box: Box | null): { iMin: number; jMin: number; columns: number; rows: number } | null {
   if (!box) return { iMin: 0, jMin: 0, columns: grid.ni, rows: grid.nj };
-  // Column of a longitude, folded into the half turn around a regional grid's middle so its
-  // columns past the antimeridian of its west edge are found too; a global grid's columns wrap.
-  const middle = grid.globalLon ? 0 : ((grid.ni - 1) * grid.di) / 2;
-  const col = (lon: number): number => (((((lon - grid.lon0 - middle + 180) % 360) + 360) % 360) - 180 + middle) / grid.di;
-  const everyLon = box.east - box.west >= 360;
-  const iMinF = everyLon ? 0 : col(box.west);
-  let iMaxF = everyLon ? grid.ni - 1 : col(box.east);
-  if (iMaxF < iMinF) iMaxF += 360 / grid.di;
-  let iMin = Math.floor(iMinF);
-  let iMax = Math.ceil(iMaxF);
-  if (everyLon) {
-    iMin = 0;
-    iMax = grid.ni - 1;
-  } else if (grid.globalLon) {
-    if (iMax - iMin + 1 > grid.ni) {
-      iMin = 0;
-      iMax = grid.ni - 1;
-    }
-  } else {
-    iMin = Math.max(0, iMin);
-    iMax = Math.min(grid.ni - 1, iMax);
-  }
   const jMin = Math.max(0, Math.floor((box.south - grid.lat0) / grid.dj));
   const jMax = Math.min(grid.nj - 1, Math.ceil((box.north - grid.lat0) / grid.dj));
-  if (iMax < iMin || jMax < jMin) return null;
-  return { iMin, jMin, columns: iMax - iMin + 1, rows: jMax - jMin + 1 };
+  const columns =
+    box.east - box.west >= 360 ? { iMin: 0, iMax: grid.ni - 1 } : grid.globalLon ? globalColumns(grid, box) : regionalColumns(grid, box);
+  if (!columns || columns.iMax < columns.iMin || jMax < jMin) return null;
+  return { iMin: columns.iMin, jMin, columns: columns.iMax - columns.iMin + 1, rows: jMax - jMin + 1 };
+}
+
+/** A global grid's columns over the box; they may run past either end and wrap. */
+function globalColumns(grid: Grib2Grid, box: Box): { iMin: number; iMax: number } {
+  const col = (lon: number): number => (((((lon - grid.lon0 + 180) % 360) + 360) % 360) - 180) / grid.di;
+  const iMinF = col(box.west);
+  let iMaxF = col(box.east);
+  if (iMaxF < iMinF) iMaxF += 360 / grid.di;
+  const iMin = Math.floor(iMinF);
+  const iMax = Math.ceil(iMaxF);
+  return iMax - iMin + 1 > grid.ni ? { iMin: 0, iMax: grid.ni - 1 } : { iMin, iMax };
+}
+
+/**
+ * A regional grid's columns over the box: the box, in degrees east of the grid's
+ * west edge, is met by the grid either as it is or one turn west, since the grid
+ * spans at most one turn and the box starts within the turn east of that edge.
+ */
+function regionalColumns(grid: Grib2Grid, box: Box): { iMin: number; iMax: number } | null {
+  const span = (grid.ni - 1) * grid.di;
+  const start = (((box.west - grid.lon0) % 360) + 360) % 360;
+  const end = start + ((((box.east - box.west) % 360) + 360) % 360);
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const shift of [0, -360]) {
+    const from = Math.max(0, start + shift);
+    const to = Math.min(span, end + shift);
+    if (from <= to) {
+      lo = Math.min(lo, from);
+      hi = Math.max(hi, to);
+    }
+  }
+  if (lo > hi) return null;
+  return { iMin: Math.max(0, Math.floor(lo / grid.di)), iMax: Math.min(grid.ni - 1, Math.ceil(hi / grid.di)) };
 }
 
 /** The slots from the one in force at `now` through the first one at or after `now + hoursAhead`. */
