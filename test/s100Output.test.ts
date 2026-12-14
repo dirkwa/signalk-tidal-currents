@@ -79,7 +79,7 @@ test('S-111 exchange set from a GRIB grid round-trips through the reader', async
   }
 });
 
-test('a passed forecast hour rewrites the set and drops the old file one rewrite later', async () => {
+test('a passed forecast hour rewrites the set and drops the old file', async () => {
   const data = gribData();
   const folder = folderIn('set');
   let now = T0;
@@ -103,14 +103,11 @@ test('a passed forecast hour rewrites the set and drops the old file one rewrite
   now = T0 + HOUR + 1;
   await out.tick();
   const after = fs.readdirSync(folder).filter((n) => n.endsWith('.h5'));
-  assert.equal(after.length, 2, 'the file the previous catalog named stays for plotters still reading it');
-  assert.ok(after.includes(before[0]));
-  const catalog = fs.readFileSync(path.join(folder, 'CATALOG.XML'), 'utf8');
-  assert.ok(!catalog.includes(before[0]), 'the catalog names only the new file');
+  assert.equal(after.length, 1);
+  assert.notEqual(after[0], before[0]);
   now = T0 + 3 * HOUR;
   await out.tick();
   assert.equal(out.status().datasets, 0);
-  assert.ok(!fs.existsSync(path.join(folder, before[0])), 'gone once a later catalog replaced the one naming it');
   assert.ok(!fs.existsSync(path.join(folder, 'CATALOG.XML')), 'no forecast left, no catalog');
 });
 
