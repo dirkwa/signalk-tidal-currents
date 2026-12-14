@@ -371,6 +371,8 @@ export function createS100Output(opts: S100OutputOptions): S100Output {
   let lastSurface: MslLatSurface | null = null;
   let center: { lat: number; lon: number } | null = null;
   let busy = false;
+  /** The files the catalog before this one named. */
+  let previousFiles = new Set<string>();
   const status: S100OutputStatus = { datasets: 0, waiting: 'not written yet', error: null };
 
   const currentBox = (): Box | null | undefined => {
@@ -427,10 +429,14 @@ export function createS100Output(opts: S100OutputOptions): S100Output {
     } else {
       fs.rmSync(catalog, { force: true });
     }
-    const keep = new Set(entries.map((e) => e.file));
+    // A plotter may still fetch a file the previous catalog named until it reads this one.
+    const named = new Set(entries.map((e) => e.file));
     for (const name of fs.readdirSync(opts.folder)) {
-      if (OWN_DATASET_RE.test(name) && !keep.has(name)) fs.rmSync(path.join(opts.folder, name), { force: true });
+      if (OWN_DATASET_RE.test(name) && !named.has(name) && !previousFiles.has(name)) {
+        fs.rmSync(path.join(opts.folder, name), { force: true });
+      }
     }
+    previousFiles = named;
     return entries.length;
   };
 

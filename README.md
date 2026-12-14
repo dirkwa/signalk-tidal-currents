@@ -435,14 +435,19 @@ signalk-router-data publishes beside the catalog (`datums/msl-lat.gz`),
 which the plugin downloads into its data folder while the output is on, and
 again after 30 days. It holds the national surfaces where they are open
 (France: Shom BathyElli; Denmark: DKLAT; the Netherlands: NLLAT2018), which
-match the charts there, and elsewhere the EOT20 tide model scaled to the LAT
+match the charts there, around the overseas French ports the mean sea level
+above chart datum of Shom's Références Altimétriques Maritimes (New
+Caledonia, Polynesia, the Antilles, Réunion), and elsewhere the EOT20 tide model scaled to the LAT
 of the TICON-3 tide gauges, with a margin so it errs towards less water. A
 node the file does not reach has no level. Without the file, S-104 is
 written on mean sea level (datum 3), which a plotter must not add to LAT
 depths. Water levels are used for nothing else in the plugin.
 
 The set is rewritten when the GRIB data changes, a forecast time passes or
-the vessel has moved a quarter of the radius. The default folder is a
+the vessel has moved a quarter of the radius. Datasets get new names when
+they change; a file the previous catalog named stays until the next
+rewrite, so a plotter that has not read the new catalog yet can still
+fetch it. The default folder is a
 `tidal-currents` folder in the chart folder signalk-charts-provider-simple
 uses by default (`<server config dir>/charts-simple`, or the shared chart
 folder of a container install). The plugin only writes into a folder that
