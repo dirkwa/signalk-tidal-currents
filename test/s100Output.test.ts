@@ -181,11 +181,62 @@ test('a global grid window wraps across its west edge', () => {
   assert.equal(gridWindow(regional, boxAround(0, 0.5, 120)), null);
 });
 
+test('a regional grid is found past the antimeridian of its west edge, and a box can take every longitude', () => {
+  const regional = { ni: 201, nj: 181, lat0: -90, lon0: 0, di: 1, dj: 1, globalLon: false };
+  const east = gridWindow(regional, boxAround(0, -170, 3));
+  assert.ok(east);
+  assert.ok(east.iMin >= 189 && east.iMin + east.columns - 1 <= 191, `${east.iMin}+${east.columns}`);
+  const all = boxAround(0, 0, 10800);
+  assert.deepEqual([all.west, all.east], [-180, 180]);
+  const global = { ...regional, ni: 360, globalLon: true };
+  assert.equal(gridWindow(global, all)?.columns, 360);
+});
+
+test('a short horizon keeps the times around it; a series is old only when its source has ended', async () => {
+  const slots = [0, 3, 6].map((h) => ({ time: T0 + h * HOUR }) as Parameters<typeof slotsAhead>[0][number]);
+  assert.deepEqual(
+    slotsAhead(slots, T0 + HOUR / 2, 1).map((s) => s.time),
+    [T0, T0 + 3 * HOUR],
+  );
+  const data = gribData();
+  const folder = folderIn('short-horizon');
+  const out = createS100Output({
+    folder,
+    radiusNm: 0,
+    hoursAhead: 0.25,
+    grib: () => data,
+    position: () => null,
+    log: () => {},
+    now: () => T0 + 1.5 * HOUR,
+  });
+  await out.tick();
+  assert.equal(out.status().datasets, 1);
+});
+
+test('nothing is written once the output was switched off', async () => {
+  const data = gribData();
+  const folder = folderIn('switched-off');
+  let on = true;
+  const out = createS100Output({
+    folder,
+    radiusNm: 0,
+    hoursAhead: 72,
+    grib: () => data,
+    position: () => null,
+    log: () => {},
+    now: () => T0,
+    active: () => on,
+  });
+  on = false;
+  await out.tick();
+  assert.equal(fs.existsSync(folder), false);
+});
+
 test('slotsAhead starts at the time in force', () => {
   const slots = [0, 1, 2, 3].map((h) => ({ time: T0 + h * HOUR }) as Parameters<typeof slotsAhead>[0][number]);
   assert.deepEqual(
     slotsAhead(slots, T0 + 1.5 * HOUR, 1).map((s) => s.time),
-    [T0 + HOUR, T0 + 2 * HOUR],
+    [T0 + HOUR, T0 + 2 * HOUR, T0 + 3 * HOUR],
   );
   assert.deepEqual(
     slotsAhead(slots, T0 - HOUR, 1).map((s) => s.time),

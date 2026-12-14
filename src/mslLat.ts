@@ -113,7 +113,21 @@ export function parseMslLat(gz: Buffer): MslLatSurface {
   let offset = second + 1;
   const lookups = header.grids.map((grid) => {
     const { ni, nj } = grid;
-    if (!(ni > 1 && nj > 1 && grid.di > 0 && grid.dj > 0 && grid.scale > 0)) throw new Error(`bad MSL-LAT grid ${grid.name}`);
+    const finite = [grid.lon0, grid.lat0, grid.di, grid.dj, grid.scale].every(Number.isFinite);
+    const sizes = Number.isInteger(ni) && Number.isInteger(nj) && Number.isInteger(grid.nodata);
+    if (!(
+      finite &&
+      sizes &&
+      ni > 1 &&
+      nj > 1 &&
+      grid.di > 0 &&
+      grid.dj > 0 &&
+      grid.scale > 0 &&
+      grid.nodata >= 0 &&
+      grid.nodata <= 0xffff
+    )) {
+      throw new Error(`bad MSL-LAT grid ${grid.name}`);
+    }
     if (raw.length < offset + ni * nj * 2) throw new Error(`MSL-LAT grid ${grid.name} is cut short`);
     const values = new Uint16Array(ni * nj);
     for (let k = 0; k < values.length; k++) values[k] = raw.readUInt16LE(offset + k * 2);

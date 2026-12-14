@@ -62,6 +62,11 @@ test('a national grid wins over the global one where it has a value', () => {
   assert.equal(s.separation(50, 10), 2.5, 'its own cell has none: the nearest national value');
 });
 
+test('a grid without its coordinates is refused', () => {
+  const grid = { name: 'region', lat0: 0, di: 1, dj: 1, ni: 2, nj: 2, scale: 0.01, nodata: NODATA };
+  assert.throws(() => parseMslLat(encodeMslLat({ attribution: 'test', grids: [grid as never] }, [new Uint16Array(4)])), /bad MSL-LAT grid/);
+});
+
 test('a file cut short is refused', () => {
   const grid = { name: 'region', lon0: 0, lat0: 0, di: 1, dj: 1, ni: 3, nj: 3, scale: 0.01, nodata: NODATA };
   const whole = zlib.gunzipSync(encodeMslLat({ attribution: 'test', grids: [grid] }, [new Uint16Array(9)]));

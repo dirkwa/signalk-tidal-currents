@@ -139,6 +139,8 @@ const AUTO_DOWNLOAD_NOT_STARTED: AutoDownloadController = {
 function pluginConstructor(app: any) {
   let timer: ReturnType<typeof setInterval> | null = null;
   let s100Timer: ReturnType<typeof setInterval> | null = null;
+  // Bumped by every stop(), so S-100 work a previous start left running writes nothing more.
+  let s100Run = 0;
   let catalogRefreshTimer: ReturnType<typeof setInterval> | null = null;
   let autoDownload: AutoDownloadController | null = null;
   const state: ApiState = { data: null, error: 'not started' };
@@ -593,7 +595,9 @@ function pluginConstructor(app: any) {
 
       const s100Folder = config.s100Folder && config.s100Folder.trim() !== '' ? config.s100Folder : defaultS100Folder(app);
       if (config.s100Output) {
+        const run = s100Run;
         const output: S100Output = createS100Output({
+          active: () => run === s100Run,
           folder: s100Folder,
           radiusNm: Math.max(0, config.s100RadiusNm),
           hoursAhead: Math.max(1, config.s100HoursAhead),
@@ -612,8 +616,9 @@ function pluginConstructor(app: any) {
             ? refreshMslLat({ url: mslLatUrl(catalogUrl), file: mslLatPath, log: (msg) => console.warn(`[${PLUGIN_ID}] ${msg}`) })
             : Promise.resolve(false);
           void ready
-            .then(() => output.tick())
+            .then(() => (run === s100Run ? output.tick() : undefined))
             .then(() => {
+              if (run !== s100Run) return;
               const next = output.status();
               if (JSON.stringify(next) !== JSON.stringify(s100Status)) {
                 s100Status = next;
@@ -647,6 +652,7 @@ function pluginConstructor(app: any) {
 
     stop() {
       running = false;
+      s100Run++;
       if (timer) {
         clearInterval(timer);
         timer = null;
