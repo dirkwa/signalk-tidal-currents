@@ -293,12 +293,14 @@ harmonic currents — see `specs/utcef-specification.md` in `router-data`).
   never show an old forecast; files go in before the catalog names them and
   leave after it stops. Only a folder that is empty or carries the marker
   file `.signalk-tidal-currents-s100` is ever written or cleaned.
-- `src/mslLat.ts` — the MSL-LAT separation surface (`MSLLAT1`: gzip, a
-  JSON header line, uint16 grid south to north, metres LAT lies below MSL),
-  bilinear over sea corners, nearest sea cell within two cells at the coast;
-  `mslLatFile` re-reads it when the file changes; `refreshMslLat` downloads
-  it beside the catalog URL (`datums/msl-lat.gz`) when missing or older than
-  30 days, and keeps the old file when a download is not a valid surface.
+- `src/mslLat.ts` — the MSL-LAT separation file (`MSLLAT2`: gzip, a JSON
+  header line naming its grids, then each grid as uint16 south to north,
+  metres LAT lies below MSL). The first grid with a value wins (national
+  surfaces before the global one); within a grid, bilinear over sea corners,
+  else the nearest sea cell within two. `mslLatFile` re-reads it when the
+  file changes; `refreshMslLat` downloads it beside the catalog URL
+  (`datums/msl-lat.gz`) when missing or older than 30 days, and keeps the
+  old file when a download is not a valid surface.
 - `src/index.ts` — plugin entry. Publishes `environment.current` deltas
   (v1 data model) via `resolveVector` (GRIB not distance-limited;
   stations within `stationReachKm(state)`, i.e. `maxStationDistanceKm`

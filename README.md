@@ -430,14 +430,16 @@ Water levels are GRIB2 fields of discipline 10, category 3, parameter 1
 sea surface height, about mean sea level. Charted depths are on chart datum,
 mostly lowest astronomical tide (LAT), and a plotter adds an S-104 level to
 them, so the plugin writes S-104 above LAT: each level plus how far LAT lies
-below mean sea level there, read from a global separation surface computed
-from the EOT20 tide model (CC BY 4.0). The plugin downloads it beside the
-catalog (`datums/msl-lat.gz` of signalk-router-data) into its data folder
-(`msl-lat.gz`) while the output is on, and again after 30 days. The surface leaves out non-astronomical constituents, so it
-errs towards less water, not more. A node the surface does not reach has no
-level. Without the surface, S-104 is written on mean sea level (datum 3),
-which a plotter must not add to LAT depths. Water levels are used for
-nothing else in the plugin.
+below mean sea level there. That separation comes from a file
+signalk-router-data publishes beside the catalog (`datums/msl-lat.gz`),
+which the plugin downloads into its data folder while the output is on, and
+again after 30 days. It holds the national surfaces where they are open
+(France: Shom BathyElli; Denmark: DKLAT; the Netherlands: NLLAT2018), which
+match the charts there, and elsewhere the EOT20 tide model scaled to the LAT
+of the TICON-3 tide gauges, with a margin so it errs towards less water. A
+node the file does not reach has no level. Without the file, S-104 is
+written on mean sea level (datum 3), which a plotter must not add to LAT
+depths. Water levels are used for nothing else in the plugin.
 
 The set is rewritten when the GRIB data changes, a forecast time passes or
 the vessel has moved a quarter of the radius. The default folder is a

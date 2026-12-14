@@ -257,7 +257,7 @@ test('with the separation surface, S-104 water levels are written above LAT', as
   assert.ok(data);
   // LAT 2 m below MSL west of 1.3 E, no surface east of it.
   const surface = {
-    header: { lon0: 0, lat0: 0, di: 1, dj: 1, ni: 360, nj: 180, scale: 0.01, nodata: 65535, attribution: 'test' },
+    header: { attribution: 'test', grids: [] },
     separation: (_lat: number, lon: number) => (lon < 1.3 ? 2 : NaN),
   };
   const folder = folderIn('lat');
